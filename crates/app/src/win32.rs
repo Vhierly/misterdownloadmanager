@@ -2088,19 +2088,42 @@ unsafe fn drawn_frame_edges(hwnd: HWND, kind: Drawn) -> [i32; 4] {
     }
 }
 
+/// What [`sizable_client`] keeps outside the client (left, top, right, bottom) of a resizable
+/// window framed by [`caption_less`] whose sizing frame is `drawn_edges`, not maximized. Worked
+/// out by [`sizable_client`] itself, on a window at the origin, so the least size and the first
+/// size follow whatever it gives the client, with or without composition (#2728).
+fn sizable_kept_frame(drawn_edges: [i32; 4], composed: bool) -> [i32; 4] {
+    // Any window larger than its frame: only the differences count.
+    let window = RECT {
+        left: 0,
+        top: 0,
+        right: 10_000,
+        bottom: 10_000,
+    };
+    let [l, t, r, b] = drawn_edges;
+    let framed = RECT {
+        left: window.left + l,
+        top: window.top + t,
+        right: window.right - r,
+        bottom: window.bottom - b,
+    };
+    let c = sizable_client(&window, framed, false, composed);
+    [
+        c.left - window.left,
+        c.top - window.top,
+        window.right - c.right,
+        window.bottom - c.bottom,
+    ]
+}
+
 /// How much wider and taller a window sized for `style_edges` is than what [`sizable_client`]
-/// leaves outside the client (`[l, 0, r, b]` composed, [`PLAIN_BORDER`] on every side without
-/// composition).
+/// leaves outside the client ([`sizable_kept_frame`]).
 fn sizable_frame_excess(style_edges: [i32; 4], drawn_edges: [i32; 4], composed: bool) -> [i32; 2] {
     let [cl, ct, cr, cb] = style_edges;
-    let [al, at, ar, ab] = if composed {
-        [drawn_edges[0], 0, drawn_edges[2], drawn_edges[3]]
-    } else {
-        [PLAIN_BORDER; 4]
-    };
+    let [kl, kt, kr, kb] = sizable_kept_frame(drawn_edges, composed);
     [
-        ((cl + cr) - (al + ar)).max(0),
-        ((ct + cb) - (at + ab)).max(0),
+        ((cl + cr) - (kl + kr)).max(0),
+        ((ct + cb) - (kt + kb)).max(0),
     ]
 }
 
@@ -2976,6 +2999,11 @@ mod frame_tests {
     #[test]
     fn sizable_frame_excess_and_track_size_adjustment() {
         use windows_sys::Win32::Foundation::POINT;
+        // What sizable_client keeps outside the client: the frame less its top when composed,
+        // the plain border on every side without composition.
+        assert_eq!(sizable_kept_frame([7, 7, 7, 7], true), [7, 0, 7, 7]);
+        assert_eq!(sizable_kept_frame([8, 9, 10, 11], true), [8, 0, 10, 11]);
+        assert_eq!(sizable_kept_frame([7, 7, 7, 7], false), [PLAIN_BORDER; 4]);
         assert_eq!(
             sizable_frame_excess([7, 7, 7, 7], [7, 7, 7, 7], true),
             [0, 7]
@@ -3403,8 +3431,8 @@ mod caption_less_tests {
 
         let _guard = TestGuard;
         let class: Vec<u16> = "mdm-sizable-min-track-test\0".encode_utf16().collect();
-        // SAFETY: temporary class and hidden off-screen windows on this thread, destroyed before
-        // returning.
+        // SAFETY: a test class (left registered, as the other tests' are) and hidden off-screen
+        // windows on this thread, destroyed before returning; `info` and the rectangles are locals.
         unsafe {
             let mut wc: WNDCLASSW = zeroed();
             wc.lpfnWndProc = Some(winit_like_min_track_proc);
@@ -3438,12 +3466,12 @@ mod caption_less_tests {
                 GetClientRect(hwnd, &mut c);
                 assert_eq!([c.right, c.bottom], [500, 524], "plain={plain}");
 
-                let [sl, _st, sr, sb] = drawn_frame_edges(hwnd, Drawn::Sizable);
-                let [al, at, ar, ab] = if plain {
-                    [PLAIN_BORDER; 4]
-                } else {
-                    [sl, 0, sr, sb]
-                };
+                // The frame the window really keeps outside its client, as its own
+                // WM_NCCALCSIZE (sizable_client) gave it: the least size is the least client
+                // plus exactly that, whatever sizable_client gives the client.
+                let mut w: RECT = zeroed();
+                GetWindowRect(hwnd, &mut w);
+                let kept = [w.right - w.left - c.right, w.bottom - w.top - c.bottom];
                 let mut info: MINMAXINFO = zeroed();
                 info.ptMinTrackSize = POINT { x: 136, y: 39 };
                 info.ptMaxTrackSize = POINT { x: 4000, y: 3000 };
@@ -3455,13 +3483,36 @@ mod caption_less_tests {
                 );
                 assert_eq!(
                     [info.ptMinTrackSize.x, info.ptMinTrackSize.y],
-                    [500 + al + ar, 524 + at + ab],
-                    "plain={plain}"
+                    [500 + kept[0], 524 + kept[1]],
+                    "least size vs the frame the window keeps {kept:?} (plain={plain})"
                 );
                 assert_eq!(
                     [info.ptMaxTrackSize.x, info.ptMaxTrackSize.y],
                     [4000, 3000],
                     "ptMaxTrackSize untouched when base proc does not set it (plain={plain})"
+                );
+
+                // Sized far below its least size, as a drag of its edge to the end does: the
+                // system holds it at the least size, and the client is the least client asked.
+                SetWindowPos(
+                    hwnd,
+                    std::ptr::null_mut(),
+                    0,
+                    0,
+                    100,
+                    100,
+                    SWP_NOMOVE | SWP_NOZORDER | SWP_NOACTIVATE,
+                );
+                let mut c: RECT = zeroed();
+                GetClientRect(hwnd, &mut c);
+                let mut w: RECT = zeroed();
+                GetWindowRect(hwnd, &mut w);
+                assert_eq!(
+                    [c.right, c.bottom],
+                    [500, 524],
+                    "client at the least size (window {}x{}, plain={plain})",
+                    w.right - w.left,
+                    w.bottom - w.top
                 );
                 DestroyWindow(hwnd);
             }

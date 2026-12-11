@@ -787,8 +787,10 @@ Everything below ships together, in version 0.6.0, the next release.
 - ✅ Main window with a drawn title bar: Windows no longer paints its sizing frame over the bar's
   top (a light strip with OpenGL; Metro's buttons looked cut off)
   ([#2624](https://github.com/anefzaoui/misterdownloadmanager/issues/2624))
-- ✅ Resizable dialogs with a drawn title bar (Metro, Adwaita, Breeze, Luna, Aero, Aqua): keep the
-  exact client height requested instead of opening and clamping 7 px taller on Windows 11
+- ✅ Resizable windows with a drawn title bar (Metro, Adwaita, Breeze, Luna, Aero, Aqua) on
+  Windows: the dialogs open at the size asked for and the main window's least size is exact, no
+  longer taller by the top sizing border (7 px on Windows 11 at 100 %; on Windows 7's Basic and
+  Classic themes, wider and taller by the whole border)
   ([#2728](https://github.com/anefzaoui/misterdownloadmanager/issues/2728))
 - ✅ A text in the interface's language is never held up while another language is unpacked
   (the window's lookups waited for it; a macOS test of a restart's start failed behind it)
